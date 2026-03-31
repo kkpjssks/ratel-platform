@@ -1,0 +1,45 @@
+# Build outputs
+target/
+*.jar
+*.war
+
+# Version control
+.git/
+.gitignore
+.gitattributes
+
+# IDE and editor artefacts
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Development containers
+.devcontainer/
+
+# Test and quality reports
+**/surefire-reports/
+**/failsafe-reports/
+**/jacoco/
+**/jacoco.exec
+
+# Local environment files (never bake secrets into the image)
+.env
+.env.*
+*.env
+
+# Documentation (no need in the image)
+docs/
+README.md
+OPERATIONS.md
+CHANGELOG.md
+
+# Deployment manifests (no need in the image)
+deploy/
+
+# Local Docker Compose files
+docker-compose*.yml

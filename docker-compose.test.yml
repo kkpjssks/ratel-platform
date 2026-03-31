@@ -1,0 +1,56 @@
+# Test runner stack — runs all tests (unit + Redis integration) inside Docker.
+#
+# Usage:
+#   docker compose -f docker-compose.test.yml run --rm test
+#
+# What it does:
+#   1. Starts Redis 7 on the internal Docker network (not exposed to host).
+#   2. Runs `mvn clean verify` inside a Maven + JDK 21 container.
+#   3. Mounts the project source as read-only; writes build output to an
+#      anonymous volume so the host tree stays clean.
+#   4. Caches ~/.m2 in a named volume to speed up subsequent runs.
+#
+# Profiles:
+#   (none required — `test` service starts automatically with `run`)
+#
+# Exit code mirrors Maven: 0 = all tests passed, non-zero = failure.
+
+services:
+  redis-test:
+    image: redis:7-alpine
+    command: redis-server --save "" --appendonly no
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  test:
+    image: maven:3-eclipse-temurin-21-alpine
+    depends_on:
+      redis-test:
+        condition: service_healthy
+    working_dir: /workspace
+    # Mount source read-only; use a volume for target/ so Maven can write freely.
+    volumes:
+      - .:/workspace:ro
+      - target-vol:/workspace/target
+      - m2-cache:/root/.m2
+    environment:
+      # Tell the Redis-IT tests where to find Redis (container-to-container name).
+      REDIS_TEST_URI: redis://redis-test:6379
+      # Surefire system properties mirror what CI passes via MAVEN_OPTS.
+      MAVEN_OPTS: >-
+        -Dredis.test.host=redis-test
+        -Dredis.test.port=6379
+      # Colour output is lost in non-TTY mode; disable to keep logs clean.
+      MAVEN_BATCH_MODE: "true"
+    command: >
+      mvn -B -f /workspace/pom.xml clean verify
+
+volumes:
+  # Named volume for ~/.m2 — persists between runs so dependencies are not
+  # re-downloaded every time.
+  m2-cache:
+  # Anonymous-style named volume for target/ so the host working tree stays clean.
+  target-vol:

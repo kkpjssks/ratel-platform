@@ -1,0 +1,11 @@
+# Namespace for the ratel-platform service.
+# Create staging namespace by changing name to ratel-staging.
+# These labels make the namespace selectable by NetworkPolicy.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ratel-prod
+  labels:
+    kubernetes.io/metadata.name: ratel-prod
+    app.kubernetes.io/part-of: ratel
+    environment: production

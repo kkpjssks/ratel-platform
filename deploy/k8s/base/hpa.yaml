@@ -1,0 +1,51 @@
+# HorizontalPodAutoscaler: scales between 2 and 5 replicas based on CPU.
+#
+# This service is I/O-bound (async Redis calls via Loom virtual threads).
+# CPU is a reasonable proxy for load: request parsing, HMAC key comparison,
+# and in-memory algorithm evaluation all drive CPU.
+#
+# Memory-based scaling is intentionally omitted: heap is bounded by MaxRAMPercentage
+# and does not grow proportionally with request volume in this workload.
+#
+# Min=2 ensures availability during low-traffic periods and node maintenance.
+# Max=5 prevents runaway scaling during Redis outages (FAIL_OPEN traffic spike).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: autoscaler
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: ratel-platform
+
+  minReplicas: 2
+  maxReplicas: 5
+
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+  behavior:
+    scaleUp:
+      # Scale up quickly to handle traffic spikes.
+      stabilizationWindowSeconds: 30
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30
+    scaleDown:
+      # Scale down conservatively to avoid flapping.
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60

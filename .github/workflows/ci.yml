@@ -1,0 +1,242 @@
+name: CI
+
+# Trigger on every push to any branch, and on pull requests targeting main.
+# Image push only happens on pushes to main (not on PRs).
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+
+env:
+  # Set these in your GitHub repository Settings → Secrets and variables → Actions.
+  # REGISTRY: your container registry (e.g. ghcr.io, docker.io, 123456789.dkr.ecr.us-east-1.amazonaws.com)
+  # IMAGE:    full image name without tag (e.g. ghcr.io/your-org/ratel-platform)
+  REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
+  IMAGE: ${{ vars.REGISTRY || 'ghcr.io' }}/${{ github.repository_owner }}/ratel-platform
+
+jobs:
+  # ── Job 1: build, test, coverage ───────────────────────────────────────────────
+  build-and-test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: "21"
+          distribution: temurin
+          cache: maven
+
+      - name: Build and run all tests
+        run: mvn -B clean verify
+        env:
+          # Redis IT tests read these system properties via Surefire.
+          # The service runner starts Redis on 6380 above.
+          MAVEN_OPTS: "-Dredis.test.host=localhost -Dredis.test.port=6380"
+
+      - name: Upload JaCoCo coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jacoco-report
+          path: target/site/jacoco/
+          retention-days: 14
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: target/surefire-reports/
+          retention-days: 7
+
+  # ── Job 2: Kubernetes manifest validation ──────────────────────────────────────
+  validate-manifests:
+    name: Validate K8s Manifests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install kubectl + kustomize
+        run: |
+          curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          chmod +x kubectl && sudo mv kubectl /usr/local/bin/
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Build and dry-run staging overlay
+        run: |
+          kustomize build deploy/k8s/overlays/staging | kubectl apply --dry-run=client -f -
+
+      - name: Build and dry-run production overlay
+        run: |
+          kustomize build deploy/k8s/overlays/production | kubectl apply --dry-run=client -f -
+
+  # ── Job 3: container image build + push ────────────────────────────────────────
+  # Only runs on pushes to main (not PRs).
+  build-and-push:
+    name: Build & Push Image
+    runs-on: ubuntu-latest
+    needs: [build-and-test, validate-manifests]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write   # required for GHCR push
+
+    outputs:
+      image-tag: ${{ steps.meta.outputs.sha-tag }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          # For GHCR: use GITHUB_TOKEN. For ECR/DockerHub: set REGISTRY_PASSWORD secret.
+          password: ${{ secrets.REGISTRY_PASSWORD || secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: meta
+        run: |
+          SHA=$(git rev-parse --short HEAD)
+          echo "sha-tag=${SHA}" >> $GITHUB_OUTPUT
+          echo "Image: ${{ env.IMAGE }}:${SHA}"
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          # Tag with both git SHA (immutable, for rollback) and 'edge' (mutable, for staging tracking).
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.meta.outputs.sha-tag }}
+            ${{ env.IMAGE }}:edge
+          # BuildKit inline cache: speeds up repeat builds by reusing layers from the registry.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max
+          # OCI image labels from git metadata.
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.created=${{ github.event.head_commit.timestamp }}
+
+      - name: Output image reference
+        run: echo "Pushed ${{ env.IMAGE }}:${{ steps.meta.outputs.sha-tag }}"
+
+  # ── Job 4: deploy to staging (auto, after image push) ─────────────────────────
+  deploy-staging:
+    name: Deploy → Staging
+    runs-on: ubuntu-latest
+    needs: build-and-push
+    environment:
+      name: staging
+      url: https://ratel-staging.internal.example.com/actuator/health
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Configure kubectl (staging)
+        # Set KUBE_CONFIG_STAGING in GitHub Secrets as a base64-encoded kubeconfig.
+        run: |
+          echo "${{ secrets.KUBE_CONFIG_STAGING }}" | base64 -d > /tmp/kubeconfig
+          echo "KUBECONFIG=/tmp/kubeconfig" >> $GITHUB_ENV
+
+      - name: Update image tag in staging overlay
+        working-directory: deploy/k8s/overlays/staging
+        run: |
+          kustomize edit set image your-registry/ratel-platform=${{ env.IMAGE }}:${{ needs.build-and-push.outputs.image-tag }}
+
+      - name: Apply staging manifests
+        run: |
+          kustomize build deploy/k8s/overlays/staging | kubectl apply -f -
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/ratel-platform -n ratel-staging --timeout=5m
+
+      - name: Smoke test staging
+        run: |
+          HOST=https://ratel-staging.internal.example.com
+          # Retry for up to 60 s to allow DNS/LB propagation after rollout.
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" ${HOST}/actuator/health/liveness)
+            [ "$STATUS" = "200" ] && echo "Staging liveness: OK" && break
+            echo "Attempt $i: HTTP $STATUS — waiting 5 s..."
+            sleep 5
+          done
+          [ "$STATUS" = "200" ] || (echo "Staging smoke test failed" && exit 1)
+
+  # ── Job 5: deploy to production (manual approval gate) ────────────────────────
+  deploy-production:
+    name: Deploy → Production
+    runs-on: ubuntu-latest
+    needs: [build-and-push, deploy-staging]
+    environment:
+      name: production
+      url: https://ratel.internal.example.com/actuator/health
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install kustomize
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+
+      - name: Configure kubectl (production)
+        run: |
+          echo "${{ secrets.KUBE_CONFIG_PRODUCTION }}" | base64 -d > /tmp/kubeconfig
+          echo "KUBECONFIG=/tmp/kubeconfig" >> $GITHUB_ENV
+
+      - name: Update image tag in production overlay
+        working-directory: deploy/k8s/overlays/production
+        run: |
+          kustomize edit set image your-registry/ratel-platform=${{ env.IMAGE }}:${{ needs.build-and-push.outputs.image-tag }}
+
+      - name: Apply production manifests
+        run: |
+          kustomize build deploy/k8s/overlays/production | kubectl apply -f -
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/ratel-platform -n ratel-prod --timeout=10m
+
+      - name: Post-deploy smoke test
+        run: |
+          HOST=https://ratel.internal.example.com
+          for i in $(seq 1 12); do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" ${HOST}/actuator/health/liveness)
+            [ "$STATUS" = "200" ] && echo "Production liveness: OK" && break
+            sleep 5
+          done
+          [ "$STATUS" = "200" ] || (echo "Production smoke test failed — initiating rollback" && \
+            kubectl rollout undo deployment/ratel-platform -n ratel-prod && exit 1)

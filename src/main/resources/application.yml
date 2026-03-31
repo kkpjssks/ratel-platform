@@ -1,0 +1,98 @@
+spring:
+  application:
+    name: ratel-platform
+  threads:
+    virtual:
+      enabled: true          # Loom virtual threads — keeps Tomcat thread pool small
+  jackson:
+    default-property-inclusion: non_null          # omit null fields from JSON responses
+    serialization:
+      write-dates-as-timestamps: false
+
+server:
+  port: 8081
+  shutdown: graceful         # wait for in-flight requests during SIGTERM
+  tomcat:
+    threads:
+      max: 200               # upper bound for the carrier-thread pool under Loom
+    # Controls how many bytes Tomcat will swallow from the request body after sending
+    # an error response (e.g. 400/413) before it closes the connection.
+    # Limits the cost of absorbing a large body after a rejection, while still
+    # allowing keep-alive reuse for small payloads.  16 KB matches our body cap.
+    max-swallow-size: 16384  # bytes
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true           # exposes /actuator/health/liveness and /actuator/health/readiness
+      show-details: when-authorized   # full health details require a valid API key
+  metrics:
+    tags:
+      application: ${spring.application.name}   # attached to every Micrometer metric
+
+ratel:
+  server:
+    port: ${server.port}
+    # Virtual thread activation is controlled by spring.threads.virtual.enabled above,
+    # not by a ratel.* property.
+
+  security:
+    # Master key — grants ROLE_ADMIN + ROLE_CHECK for all tenants.
+    # Override via RATEL_ADMIN_KEY env-var in production.
+    # WARNING: the default value triggers a startup log warning and must be changed.
+    admin-key: ${RATEL_ADMIN_KEY:change-me-in-prod}
+
+    # Per-tenant check keys: map of <apiKey> → <tenantId>.
+    # Each key grants ROLE_CHECK scoped to its tenantId only.
+    check-keys: {}
+
+    # Controls who may scrape /actuator/prometheus.
+    # AUTH_REQUIRED  — valid API key with ROLE_ADMIN required (default, safest)
+    # INTERNAL_ONLY  — no auth required, but only from loopback / RFC-1918 addresses
+    # DISABLED       — endpoint returns 403 for all callers (use when Prometheus has no path)
+    prometheus-access: AUTH_REQUIRED
+
+  redis:
+    uri: ${RATEL_REDIS_URI:redis://localhost:6379}
+    connect-timeout-ms: 2000   # max ms to establish a new Redis connection
+    command-timeout-ms: 500    # max ms to wait for a Redis command reply before failing
+
+  limiter:
+    # Global default failure policy applied to seed rules that omit their own policy.
+    # Rules created via the admin API always carry an explicit per-rule policy.
+    # FAIL_OPEN   — allow the request when Redis is unavailable (prioritises availability)
+    # FAIL_CLOSED — deny the request when Redis is unavailable (prioritises safety)
+    failure-policy: FAIL_OPEN
+
+    # Maximum number of rules a single tenant may have.
+    # Prevents runaway rule creation from exhausting Redis memory.
+    # Applies to POST (create) and PUT (upsert of new rules). Updates to existing rules
+    # are always allowed regardless of this limit.
+    # Range: 1–100,000. Default: 1000.
+    max-rules-per-tenant: 1000
+
+  metrics:
+    # When false (default), only low-cardinality tags (allowed, algorithm, backend)
+    # are emitted on ratel.check.requests and ratel.check.latency.
+    # Set to true only in development or low-tenant environments — adding tenant and
+    # rule tags in production causes cardinality explosion in Prometheus.
+    high-cardinality-tags: false
+
+  # Optional: rules to seed at startup. Existing rules are never overwritten.
+  # seed-rules:
+  #   - rule-id: api-default
+  #     tenant-id: acme
+  #     algorithm: TOKEN_BUCKET      # TOKEN_BUCKET | FIXED_WINDOW | SLIDING_WINDOW | LEAKY_BUCKET
+  #     limit-requests: 100          # 1–1,000,000
+  #     window-seconds: 60           # 1–86400
+  #     failure-policy: FAIL_OPEN    # FAIL_OPEN | FAIL_CLOSED (omit to default to FAIL_OPEN)
+
+logging:
+  level:
+    root: INFO
+    dev.ratel: DEBUG

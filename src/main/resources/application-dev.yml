@@ -1,0 +1,25 @@
+# Development profile — pre-populated keys and verbose logging.
+# Activate with: -Dspring-boot.run.profiles=dev  (Maven)
+#
+# Default Redis target: the project-owned Docker container on host port 6380.
+# Start it with: docker compose up redis -d
+#
+# To override (e.g. use an existing authenticated Redis):
+#   $env:RATEL_REDIS_URI = "redis://:yourpassword@localhost:6379"  (PowerShell)
+#   export RATEL_REDIS_URI=redis://:yourpassword@localhost:6379    (bash)
+
+ratel:
+  security:
+    admin-key: dev-admin-key
+    check-keys:
+      dev-check-key-1: tenant-acme   # ROLE_CHECK scoped to tenant-acme
+      dev-check-key-2: tenant-beta   # ROLE_CHECK scoped to tenant-beta
+    prometheus-access: INTERNAL_ONLY
+
+  redis:
+    uri: ${RATEL_REDIS_URI:redis://localhost:6380}  # default: project Docker Redis on 6380
+
+logging:
+  level:
+    dev.ratel: DEBUG
+    io.lettuce: DEBUG

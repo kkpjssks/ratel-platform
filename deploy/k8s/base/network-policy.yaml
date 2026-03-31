@@ -1,0 +1,116 @@
+# NetworkPolicy: default-deny ingress with targeted allow rules.
+#
+# Assumptions about your cluster:
+#   - Ingress controller pods are in namespace 'ingress-nginx'
+#     with label app.kubernetes.io/name=ingress-nginx
+#   - Prometheus is in namespace 'monitoring'
+#     with label app.kubernetes.io/name=prometheus
+#   - DNS is provided by kube-dns in namespace kube-system
+#
+# Adjust namespaceSelector labels to match your cluster's actual setup.
+---
+# Default deny: block all ingress and egress traffic to ratel pods unless
+# explicitly allowed by the rules below.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratel-platform-default-deny
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: network-policy
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Allow ingress from the Nginx Ingress controller (API traffic on port 8081).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratel-platform-allow-ingress-controller
+  namespace: ratel-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+# Allow ingress from Prometheus (metrics scraping on port 8081).
+# This is what makes INTERNAL_ONLY prometheus-access secure:
+# only the monitoring namespace can reach the metrics endpoint.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratel-platform-allow-prometheus
+  namespace: ratel-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8081
+---
+# Allow egress to Redis on port 6380 (TLS).
+# If using plain Redis on 6379, change the port below.
+# For managed Redis with a stable DNS name, this allows outbound connections.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratel-platform-allow-redis-egress
+  namespace: ratel-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: TCP
+          port: 6380   # managed Redis TLS port; change to 6379 for plain Redis
+---
+# Allow egress to kube-dns for service discovery and managed Redis hostname resolution.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ratel-platform-allow-dns-egress
+  namespace: ratel-prod
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+  policyTypes:
+    - Egress
+  egress:
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

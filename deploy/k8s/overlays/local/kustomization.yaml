@@ -1,0 +1,78 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Local Docker Desktop Kubernetes overlay.
+#
+# Changes from base:
+#   - namespace: ratel-local
+#   - image: ratel-platform:local (imagePullPolicy: IfNotPresent — Docker Desktop shares daemon)
+#   - replicas: 1 (single-node cluster)
+#   - topology/affinity removed (single node blocks scheduling)
+#   - Service: NodePort 30081 (no ingress controller)
+#   - high-cardinality metrics enabled for local debugging
+#
+# Skipped (not available on Docker Desktop by default):
+#   ingress.yaml, hpa.yaml, pdb.yaml, network-policy.yaml, service-monitor.yaml
+
+namespace: ratel-local
+
+resources:
+  - ../../base/namespace.yaml
+  - ../../base/configmap.yaml
+  - ../../base/deployment.yaml
+  - ../../base/service.yaml
+
+patches:
+  # Rename Namespace resource to ratel-local.
+  - target:
+      kind: Namespace
+      name: ratel-prod
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: ratel-local
+      - op: replace
+        path: /metadata/labels/kubernetes.io~1metadata.name
+        value: ratel-local
+      - op: replace
+        path: /metadata/labels/environment
+        value: local
+
+  # 1 replica — single node cannot satisfy hard anti-affinity.
+  - target:
+      kind: Deployment
+      name: ratel-platform
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: remove
+        path: /spec/template/spec/topologySpreadConstraints
+      - op: remove
+        path: /spec/template/spec/affinity
+
+  # Enable high-cardinality metrics for local debugging.
+  - target:
+      kind: ConfigMap
+      name: ratel-config
+    patch: |-
+      - op: replace
+        path: /data/RATEL_METRICS_HIGH_CARDINALITY_TAGS
+        value: "true"
+
+  # NodePort for local access (no ingress controller needed).
+  - target:
+      kind: Service
+      name: ratel-platform
+    patch: |-
+      - op: replace
+        path: /spec/type
+        value: NodePort
+      - op: add
+        path: /spec/ports/0/nodePort
+        value: 30081
+
+images:
+  - name: your-registry/ratel-platform
+    newName: ratel-platform
+    newTag: local

@@ -1,0 +1,235 @@
+# ratel-platform Deployment — production configuration.
+#
+# Image tag: replace IMAGE_TAG with the concrete tag built and pushed by your CI pipeline.
+# The convention is <git-sha> (e.g. git rev-parse --short HEAD), not 'latest'.
+#
+# Namespace: ratel-prod
+# For staging, duplicate this file into a staging overlay and change:
+#   namespace, replicas (1 is fine for staging), resource limits if desired,
+#   and the configmap/secret references if staging uses separate ones.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: api-server
+    app.kubernetes.io/part-of: ratel
+    app.kubernetes.io/version: "IMAGE_TAG"
+  annotations:
+    # Document the rollout strategy for operators.
+    deployment.kubernetes.io/revision: "1"
+spec:
+  # 3 replicas: survives a single node failure and a rolling update without
+  # dropping below minAvailable=2 (see pdb.yaml).
+  replicas: 3
+
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # maxUnavailable=0 ensures zero-downtime: never take a pod down before a
+      # replacement is Ready. Combined with the startup probe this means traffic
+      # only shifts after the new pod has passed liveness AND readiness.
+      maxUnavailable: 0
+      # maxSurge=1: bring up one extra pod at a time to limit the blast radius
+      # of a bad image while still allowing forward progress.
+      maxSurge: 1
+
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ratel-platform
+        app.kubernetes.io/component: api-server
+        app.kubernetes.io/part-of: ratel
+        app.kubernetes.io/version: "IMAGE_TAG"
+      annotations:
+        # Force a rollout when the ConfigMap or Secret content changes.
+        # Compute with: kubectl get cm ratel-config -o json | sha256sum
+        # Update this annotation in your CI pipeline after applying config changes.
+        checksum/config: "REPLACE_WITH_CONFIGMAP_SHA256"
+        checksum/secret: "REPLACE_WITH_SECRET_SHA256"
+
+        # Prometheus scraping via annotation-based discovery (fallback if no
+        # Prometheus Operator / ServiceMonitor is used).
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8081"
+
+    spec:
+      # ── Security context (pod-level) ─────────────────────────────────────────
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001     # matches the 'ratel' user created in the Dockerfile
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+      # ── Termination ──────────────────────────────────────────────────────────
+      # 60 s gives Spring's 30 s graceful shutdown window plus a buffer for the
+      # preStop sleep below to drain connections from the load balancer.
+      terminationGracePeriodSeconds: 60
+
+      # ── Spread across nodes and zones ────────────────────────────────────────
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ratel-platform
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: ratel-platform
+
+      # Hard anti-affinity: never schedule two replicas on the same node.
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: ratel-platform
+              topologyKey: kubernetes.io/hostname
+
+      containers:
+        - name: ratel-platform
+          image: your-registry/ratel-platform:IMAGE_TAG
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8081
+              protocol: TCP
+
+          # ── Security context (container-level) ─────────────────────────────
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+
+          # ── Environment from ConfigMap (non-sensitive) ──────────────────────
+          envFrom:
+            - configMapRef:
+                name: ratel-config
+
+          # ── Environment from Secret (sensitive) ────────────────────────────
+          env:
+            - name: RATEL_ADMIN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ratel-secret
+                  key: RATEL_ADMIN_KEY
+            - name: RATEL_REDIS_URI
+              valueFrom:
+                secretKeyRef:
+                  name: ratel-secret
+                  key: RATEL_REDIS_URI
+
+          # ── Volume mounts ───────────────────────────────────────────────────
+          volumeMounts:
+            # Spring Boot temp directory. Required because readOnlyRootFilesystem=true.
+            - name: tmp
+              mountPath: /tmp
+            # Mounted Secret YAML file. Spring Boot loads it via
+            # SPRING_CONFIG_ADDITIONAL_LOCATION (set in ConfigMap).
+            - name: secret-keys
+              mountPath: /etc/ratel/secrets
+              readOnly: true
+
+          # ── Resource requests and limits ────────────────────────────────────
+          # Requests: what the scheduler guarantees. Limits: hard cap.
+          # Heap cap: MaxRAMPercentage=75% of 512Mi ≈ 384 Mi.
+          # Off-heap (Netty/Lettuce buffers, JVM overhead): ≈ 128 Mi.
+          # If you observe OOMKill events, increase memory.limit to 768Mi.
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+          # ── Startup probe ───────────────────────────────────────────────────
+          # Allows up to 70 s for the JVM, Spring context, and AlgorithmWarmupRunner
+          # to finish before liveness/readiness checks begin.
+          # Prevents premature restarts during slow JIT compilation on first boot.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 12   # 10 + 12*5 = 70 s maximum startup window
+            successThreshold: 1
+            timeoutSeconds: 3
+
+          # ── Liveness probe ──────────────────────────────────────────────────
+          # Checks only JVM health (not Redis). A liveness failure triggers a
+          # pod restart — use a generous failure threshold to avoid restart loops
+          # on transient GC pauses.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 15
+            failureThreshold: 3
+            successThreshold: 1
+            timeoutSeconds: 5
+
+          # ── Readiness probe ─────────────────────────────────────────────────
+          # Checks JVM health AND Redis connectivity (via RedisHealthIndicator).
+          # A readiness failure removes the pod from Service endpoints.
+          #
+          # Behaviour with Redis outage:
+          #   FAIL_CLOSED — correct: stop serving traffic when Redis is unreachable.
+          #   FAIL_OPEN   — conservative: pod removed from rotation during Redis outage
+          #                 even though the app would still allow requests unmetered.
+          #                 To keep fail-open pods in rotation, uncomment
+          #                 MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_EXCLUDE=redis
+          #                 in configmap.yaml.
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            periodSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+            timeoutSeconds: 3
+
+          # ── Graceful shutdown ───────────────────────────────────────────────
+          # Sleep 5 s before SIGTERM to allow the kube-proxy iptables rules and
+          # any upstream load balancer to drain connections. Without this sleep,
+          # some requests in flight may receive a connection reset.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 5"]
+
+      # ── Volumes ─────────────────────────────────────────────────────────────
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory    # tmpfs: fast and cleared on pod exit
+            sizeLimit: 64Mi
+        - name: secret-keys
+          secret:
+            secretName: ratel-secret
+            items:
+              - key: application-keys.yaml
+                path: application-keys.yaml
+            defaultMode: 0400  # read-only for owner only
+
+      # ── Image pull secrets ──────────────────────────────────────────────────
+      # Uncomment if your registry requires authentication.
+      # imagePullSecrets:
+      #   - name: registry-credentials

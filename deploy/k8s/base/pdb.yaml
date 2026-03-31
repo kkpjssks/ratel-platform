@@ -1,0 +1,21 @@
+# PodDisruptionBudget: ensures at least 2 pods are always available.
+#
+# With 3 replicas (production default), this allows voluntary disruptions
+# (node drain, cluster upgrade) to proceed one pod at a time without
+# dropping below 2 healthy serving instances.
+#
+# minAvailable=2 rather than maxUnavailable=1 is deliberate:
+# it expresses the minimum healthy floor explicitly, regardless of total replica count.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: pdb
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform

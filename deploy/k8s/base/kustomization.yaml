@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Common labels applied to all resources.
+commonLabels:
+  app.kubernetes.io/name: ratel-platform
+  app.kubernetes.io/part-of: ratel
+
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - ingress.yaml
+  - hpa.yaml
+  - pdb.yaml
+  - network-policy.yaml
+  - service-monitor.yaml
+  # secret.example.yaml and external-secret.yaml are NOT included here:
+  # secrets are applied separately (manually or via ESO) — never via kustomize build.

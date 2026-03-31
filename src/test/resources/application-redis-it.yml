@@ -1,0 +1,41 @@
+# Redis integration test profile.
+# Active when @ActiveProfiles("redis-it") is set on a test class.
+#
+# Prerequisites:
+#   docker compose up redis -d          (uses project Redis on host port 6380)
+# Or one-off:
+#   docker run -d --rm -p 6380:6379 redis:7-alpine
+#
+# This profile enables the full Redis stack (RedisLimiterBackend +
+# RedisRuleRepository). Tests annotated with @RedisAvailable are
+# skipped automatically when Redis is not reachable.
+
+server:
+  port: 0                           # random port — injected via @LocalServerPort
+
+ratel:
+  server:
+    port: 0
+
+  security:
+    admin-key: integration-admin-key
+    check-keys:
+      integration-check-key: tenant-test
+    prometheus-access: INTERNAL_ONLY
+
+  redis:
+    uri: ${REDIS_TEST_URI:redis://localhost:6380}
+    connect-timeout-ms: 1000
+    command-timeout-ms: 500
+
+  limiter:
+    failure-policy: FAIL_OPEN
+    max-rules-per-tenant: 1000
+
+  metrics:
+    high-cardinality-tags: false
+
+logging:
+  level:
+    root: WARN
+    dev.ratel: INFO

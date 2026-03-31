@@ -1,0 +1,58 @@
+# Local development stack.
+#
+# This file owns a project-isolated Redis container bound to host port 6380.
+# Port 6379 is intentionally avoided — it is the system-wide Redis default and
+# may already be occupied by an unrelated Redis instance on your machine.
+#
+# ── Path A: Maven + Docker Redis (recommended local dev) ──────────────────────
+#   docker compose up redis -d
+#   mvn spring-boot:run "-Dspring-boot.run.profiles=dev"
+#
+# ── Path B: full Docker stack (test the built image) ──────────────────────────
+#   docker build -t ratel-platform:local .
+#   docker compose --profile app up
+#
+# ── Path C: use an existing authenticated Redis (see README for details) ───────
+#   $env:RATEL_REDIS_URI = "redis://:yourpassword@localhost:6379"
+#   mvn spring-boot:run "-Dspring-boot.run.profiles=dev"
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"   # host 6380 → container 6379; avoids conflict with system Redis
+    command: redis-server --save "" --appendonly no
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  app:
+    profiles: ["app"]
+    image: ratel-platform:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_PROFILES_ACTIVE: dev
+      RATEL_ADMIN_KEY: dev-admin-key
+      # Container-to-container: internal Docker network uses container port 6379
+      RATEL_REDIS_URI: redis://redis:6379
+      RATEL_PROMETHEUS_ACCESS: INTERNAL_ONLY
+      JAVA_TOOL_OPTIONS: >-
+        -XX:+UseContainerSupport
+        -XX:MaxRAMPercentage=75.0
+        -XX:+ExitOnOutOfMemoryError
+        -Djava.security.egd=file:/dev/./urandom
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health/liveness"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s

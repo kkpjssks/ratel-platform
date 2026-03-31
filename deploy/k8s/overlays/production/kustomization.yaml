@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: ratel-prod
+
+resources:
+  - ../../base
+
+# Production image tag is set by CI via:
+#   kustomize edit set image your-registry/ratel-platform=your-registry/ratel-platform:GIT_SHA
+images:
+  - name: your-registry/ratel-platform
+    newTag: production-latest   # replaced by CI
+
+# Production uses base defaults — no patch overrides needed.
+# Any production-specific tuning (e.g. increased replicas, stricter resource limits)
+# can be added as patches here rather than editing the base.

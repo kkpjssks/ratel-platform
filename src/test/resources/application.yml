@@ -1,0 +1,29 @@
+spring:
+  security:
+    user:
+      name: test
+      password: test
+
+ratel:
+  server:
+    port: 0
+
+  security:
+    admin-key: test-admin-key
+    check-keys:
+      test-check-key: tenant-test
+    prometheus-access: INTERNAL_ONLY
+
+  redis:
+    uri: redis://localhost:6380   # not used in test profile (InMemoryLimiterBackend is active)
+    connect-timeout-ms: 500
+    command-timeout-ms: 200
+
+  limiter:
+    failure-policy: FAIL_OPEN
+    max-rules-per-tenant: 1000
+
+logging:
+  level:
+    root: WARN
+    dev.ratel: DEBUG

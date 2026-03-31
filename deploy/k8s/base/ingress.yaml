@@ -1,0 +1,78 @@
+# Nginx Ingress for north-south traffic.
+# TLS is terminated at the ingress; internal cluster traffic is plain HTTP.
+#
+# Prerequisites:
+#   - nginx-ingress-controller installed in the cluster
+#   - cert-manager installed (for automatic TLS certificate provisioning)
+#   - A ClusterIssuer named 'letsencrypt-prod' (or replace with your org's issuer)
+#
+# Replace ratel.internal.example.com with your actual internal FQDN.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: ingress
+  annotations:
+    # Ingress class
+    kubernetes.io/ingress.class: "nginx"
+
+    # TLS certificate provisioning via cert-manager.
+    # Replace letsencrypt-prod with your internal CA issuer if this is a private service.
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+
+    # Timeouts: rate-limit check requests are fast; 30 s is generous.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "30"
+    nginx.ingress.kubernetes.io/proxy-connect-timeout: "5"
+
+    # Body size limit matches the app's 16 KB payload cap (ApiKeyAuthenticationFilter).
+    nginx.ingress.kubernetes.io/proxy-body-size: "32k"
+
+    # Force HTTPS redirect.
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+
+    # Rate limiting at ingress level (defence in depth against the app's own rate limiter).
+    # 100 req/s per IP; adjust based on expected legitimate traffic volume.
+    nginx.ingress.kubernetes.io/limit-rps: "100"
+
+    # Security headers
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      more_set_headers "X-Content-Type-Options: nosniff";
+      more_set_headers "X-Frame-Options: DENY";
+      more_set_headers "Referrer-Policy: no-referrer";
+spec:
+  tls:
+    - hosts:
+        - ratel.internal.example.com
+      secretName: ratel-tls-cert   # cert-manager populates this Secret
+
+  rules:
+    - host: ratel.internal.example.com
+      http:
+        paths:
+          # API traffic: check and admin endpoints
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: ratel-platform
+                port:
+                  name: http
+
+          # Health endpoint: allow external load balancer health checks if needed.
+          # Remove this path if health checks should not be accessible externally.
+          - path: /actuator/health
+            pathType: Prefix
+            backend:
+              service:
+                name: ratel-platform
+                port:
+                  name: http
+
+          # NOTE: /actuator/prometheus is NOT exposed via ingress.
+          # Prometheus scrapes directly inside the cluster via ServiceMonitor.
+          # If you need external Prometheus access, add a separate Ingress with
+          # IP allowlist and mutual TLS.

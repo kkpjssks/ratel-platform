@@ -1,0 +1,33 @@
+{
+  "name": "ratel-platform",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+
+  // Mount the host Docker socket so Testcontainers can spin up Redis containers
+  "mounts": [
+    "source=//var/run/docker.sock,target=/var/run/docker.sock,type=bind"
+  ],
+
+  // Forward the app port for local testing
+  "forwardPorts": [8080],
+
+  // VS Code extensions useful for this Java/Spring project
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "vscjava.vscode-java-pack",
+        "vmware.vscode-spring-boot",
+        "vscjava.vscode-spring-initializr",
+        "redhat.vscode-yaml"
+      ],
+      "settings": {
+        "java.configuration.runtimes": [
+          { "name": "JavaSE-21", "default": true }
+        ]
+      }
+    }
+  },
+  // Run as root so the Docker socket is accessible without extra group config
+  "remoteUser": "root"
+}

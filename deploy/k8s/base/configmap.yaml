@@ -1,0 +1,67 @@
+# Non-sensitive operational configuration for ratel-platform.
+# Sensitive values (admin key, Redis URI, check keys) live in the Secret.
+#
+# Staging overrides: copy this file, change namespace to ratel-staging, and
+# adjust the values below (e.g. RATEL_METRICS_HIGH_CARDINALITY_TAGS=true for staging).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ratel-config
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: config
+data:
+  # Activate the production Spring profile.
+  SPRING_PROFILES_ACTIVE: "prod"
+
+  # Tell Spring Boot to load the check-keys config from the mounted Secret volume.
+  # Must point to the specific file (not the directory): Spring Boot's directory scan
+  # only loads files named application-{active-profile}.yaml, so application-keys.yaml
+  # would only be loaded if the 'keys' profile were active — which it never is.
+  # Pointing to the file directly loads it unconditionally regardless of profile.
+  # The 'optional:' prefix means startup does not fail if the file is absent.
+  SPRING_CONFIG_ADDITIONAL_LOCATION: "optional:file:/etc/ratel/secrets/application-keys.yaml"
+
+  # Redis timeouts (milliseconds). Increase connect-timeout if your Redis
+  # endpoint is in a different region or behind a slow network path.
+  RATEL_REDIS_CONNECT_TIMEOUT_MS: "2000"
+  RATEL_REDIS_COMMAND_TIMEOUT_MS: "500"
+
+  # Fail-open: allow traffic when Redis is unavailable, unmetered.
+  # Change to FAIL_CLOSED if correctness is more important than availability.
+  RATEL_FAILURE_POLICY: "FAIL_OPEN"
+
+  # INTERNAL_ONLY: Prometheus may scrape without an API key.
+  # Relies on the NetworkPolicy in this directory to restrict /actuator/prometheus
+  # to the monitoring namespace. If you cannot enforce NetworkPolicy, use AUTH_REQUIRED.
+  RATEL_PROMETHEUS_ACCESS: "INTERNAL_ONLY"
+
+  # Keep false in production to prevent Prometheus cardinality explosion.
+  # Enable only in staging/dev for per-tenant/rule debugging.
+  RATEL_METRICS_HIGH_CARDINALITY_TAGS: "false"
+
+  # Maximum rules per tenant. 1000 is appropriate for most internal deployments.
+  # Spring relaxed binding: ratel.limiter.max-rules-per-tenant → RATEL_LIMITER_MAX_RULES_PER_TENANT
+  RATEL_LIMITER_MAX_RULES_PER_TENANT: "1000"
+
+  # JVM flags applied at runtime. JAVA_TOOL_OPTIONS is picked up automatically.
+  # Add -Xlog:gc* or -XX:HeapDumpPath=/tmp if you need GC/OOM diagnostics.
+  JAVA_TOOL_OPTIONS: >-
+    -XX:+UseContainerSupport
+    -XX:MaxRAMPercentage=75.0
+    -XX:+ExitOnOutOfMemoryError
+    -Djava.security.egd=file:/dev/./urandom
+    -Dfile.encoding=UTF-8
+
+  # ── Redis readiness behaviour (advanced) ─────────────────────────────────────
+  # By default, RedisHealthIndicator is included in the readiness probe.
+  # If Redis goes down, the pod is removed from the Service endpoints.
+  # For FAIL_OPEN deployments where you want pods to remain in service even when
+  # Redis is unavailable, add this to application-prod.yml or uncomment here:
+  #
+  # MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_EXCLUDE: "redis"
+  #
+  # Trade-off: leaving it commented means Redis outage triggers readiness failure.
+  # That is conservative and correct for FAIL_CLOSED. For FAIL_OPEN, operators
+  # should decide based on whether unmetered traffic is acceptable.

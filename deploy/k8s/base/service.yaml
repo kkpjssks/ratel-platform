@@ -1,0 +1,24 @@
+# ClusterIP Service: internal-only exposure.
+# All north-south traffic enters via the Ingress (see ingress.yaml).
+# Prometheus scrapes this service's pod endpoints directly via ServiceMonitor.
+apiVersion: v1
+kind: Service
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: api-server
+    app.kubernetes.io/part-of: ratel
+  annotations:
+    # Hint to Prometheus Operator (picked up by ServiceMonitor selector).
+    prometheus.io/scrape: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: ratel-platform
+  ports:
+    - name: http
+      port: 80
+      targetPort: http          # named port 'http' → containerPort 8081
+      protocol: TCP

@@ -1,0 +1,35 @@
+# Production profile — all secrets must be supplied via environment variables.
+# See docs/OPERATIONS.md for the full env-var reference.
+
+server:
+  port: 8081
+
+ratel:
+  security:
+    # Required — no default; application will not start without this variable.
+    admin-key: ${RATEL_ADMIN_KEY}
+
+    # AUTH_REQUIRED | INTERNAL_ONLY | DISABLED  (default AUTH_REQUIRED)
+    prometheus-access: ${RATEL_PROMETHEUS_ACCESS:AUTH_REQUIRED}
+
+  redis:
+    # Required — no default; must be a valid Lettuce URI (redis:// or rediss://).
+    uri: ${RATEL_REDIS_URI}
+    connect-timeout-ms: ${RATEL_REDIS_CONNECT_TIMEOUT_MS:2000}
+    command-timeout-ms: ${RATEL_REDIS_COMMAND_TIMEOUT_MS:500}
+
+  limiter:
+    # FAIL_OPEN | FAIL_CLOSED  (default FAIL_OPEN)
+    failure-policy: ${RATEL_FAILURE_POLICY:FAIL_OPEN}
+    # Maximum rules per tenant. Env var: RATEL_LIMITER_MAX_RULES_PER_TENANT
+    max-rules-per-tenant: ${RATEL_LIMITER_MAX_RULES_PER_TENANT:1000}
+
+  metrics:
+    # Keep false in production to prevent Prometheus cardinality explosion.
+    # Set to true only in low-tenant / staging environments.
+    high-cardinality-tags: ${RATEL_METRICS_HIGH_CARDINALITY_TAGS:false}
+
+logging:
+  level:
+    root: WARN
+    dev.ratel: INFO

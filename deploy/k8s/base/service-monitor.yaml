@@ -1,0 +1,46 @@
+# Prometheus Operator ServiceMonitor.
+# Tells Prometheus to scrape /actuator/prometheus from all ratel-platform pods.
+#
+# Prerequisites:
+#   - Prometheus Operator (kube-prometheus-stack) installed in the cluster
+#   - The Prometheus CR must have a serviceMonitorSelector that matches
+#     the label release: kube-prometheus below.
+#     Check with: kubectl get prometheus -n monitoring -o yaml | grep serviceMonitorSelector
+#
+# The scrape interval of 15s balances metric freshness against scrape overhead.
+# This service has very low cardinality metrics (no per-request labels in prod),
+# so 15s is conservative and appropriate.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: ratel-platform
+  namespace: ratel-prod
+  labels:
+    app.kubernetes.io/name: ratel-platform
+    app.kubernetes.io/component: metrics
+    # Must match the Prometheus CR's serviceMonitorSelector.
+    # For kube-prometheus-stack the default is: release: kube-prometheus
+    release: kube-prometheus
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ratel-platform
+
+  # The ServiceMonitor is in ratel-prod namespace; the Service is also in ratel-prod.
+  namespaceSelector:
+    matchNames:
+      - ratel-prod
+
+  endpoints:
+    - port: http
+      path: /actuator/prometheus
+      interval: 15s
+      scrapeTimeout: 10s
+      scheme: http     # internal scraping is plain HTTP (TLS terminated at ingress)
+
+      # Relabelling: preserve the pod name for per-instance dashboards.
+      relabelings:
+        - sourceLabels: [__meta_kubernetes_pod_name]
+          targetLabel: pod
+        - sourceLabels: [__meta_kubernetes_namespace]
+          targetLabel: namespace
